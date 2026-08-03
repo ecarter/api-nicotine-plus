@@ -608,7 +608,68 @@ Queues one cached search result item by `token + index`.
 
 ---
 
-## 8.12 Unknown Route Behavior
+## 8.12 POST /search/close
+
+Closes the GUI search tab of an API-triggered search. Every `POST /search` opens
+a tab in Nicotine+, so a client that searches repeatedly buries the user's own
+tabs; this is how it cleans up after itself.
+
+The cached results stay available: the plugin keeps its own copy, so
+`GET /search/results?token=<token>` still answers after the tab is gone.
+
+Closing is explicit rather than automatic because results keep arriving for a
+while after a search starts. Nicotine+ drops the token when the search is
+removed, so anything still in flight for that search is discarded. Close only
+once the results have been read.
+
+Only tokens started through this API can be closed. Searches the user ran by
+hand in the GUI are not affected, including by `all`.
+
+### Postman Request
+
+- Method: `POST`
+- URL: `{{baseUrl}}/search/close`
+- Body (raw JSON), either form:
+
+```json
+{"token": 123456}
+```
+
+```json
+{"all": true}
+```
+
+### Body Fields
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `token` | int | yes, unless `all` | Token of an API-triggered search |
+| `all` | bool | no | Close every API-triggered search tab |
+
+`closed` and `tokens` cover the tabs actually closed by this call. A token whose
+tab is already closed stays in the result cache, so closing it again is not an
+error and simply reports `0`.
+
+### 200 Response
+
+```json
+{
+  "ok": true,
+  "closed": 1,
+  "tokens": [123456],
+  "results_retained": true
+}
+```
+
+### Common 400 Errors
+
+- `token is required, or set all=true`
+- `token must be an integer`
+- `Unknown search token: <token>`
+
+---
+
+## 8.13 Unknown Route Behavior
 
 Any unknown `GET` or `POST` path returns:
 
@@ -625,6 +686,7 @@ Supported:
 
 - Start searches
 - Retrieve cached results for API-triggered searches
+- Close the GUI tab of an API-triggered search, keeping its cached results
 - List uploads/downloads and user aggregates
 - Queue downloads directly or from search results
 

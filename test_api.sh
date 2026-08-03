@@ -210,6 +210,28 @@ assert_http_and_json "GET /search/results (latest)" "GET" "/search/results" "200
 assert_http_and_json "GET /search/results?limit=10&offset=0" "GET" "/search/results?limit=10&offset=0" "200" "data.get('limit') == 10 and data.get('offset') == 0 and isinstance(data.get('items'), list)"
 assert_http_and_json "GET /search/results?token=999999999 (-> 400)" "GET" "/search/results?token=999999999" "400" "'error' in data"
 
+assert_http_and_json "POST /search/close (no token -> 400)" "POST" "/search/close" "400" "'error' in data" '{}'
+assert_http_and_json "POST /search/close (unknown token -> 400)" "POST" "/search/close" "400" "'error' in data" '{"token":999999999}'
+assert_http_and_json "POST /search/close (non-integer token -> 400)" "POST" "/search/close" "400" "'error' in data" '{"token":"abc"}'
+
+# Close the search this suite started: it exercises the endpoint and clears the
+# GUI tab the run left behind. all=true is deliberately not tested, since it
+# would also close tabs belonging to whatever else is driving the API.
+latest_result="$(request "GET" "/search/results" "" 1)"
+latest_file="${latest_result%%|*}"
+latest_token="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("token") or "")' "$latest_file" 2>/dev/null)"
+
+if [[ -n "$latest_token" ]]; then
+  assert_http_and_json "POST /search/close (own search)" "POST" "/search/close" "200" \
+    "data.get('closed') == 1 and data.get('tokens') == [${latest_token}]" "{\"token\":${latest_token}}"
+  assert_http_and_json "GET /search/results (kept after close)" "GET" "/search/results?token=${latest_token}" "200" \
+    "data.get('token') == ${latest_token} and isinstance(data.get('items'), list)"
+  assert_http_and_json "POST /search/close (already closed -> 0)" "POST" "/search/close" "200" \
+    "data.get('closed') == 0 and data.get('tokens') == []" "{\"token\":${latest_token}}"
+else
+  fail "POST /search/close (could not read the token of the suite's own search)"
+fi
+
 assert_http_and_json "POST /downloads/enqueue (missing fields -> 400)" "POST" "/downloads/enqueue" "400" "'error' in data" '{}'
 assert_http_and_json "POST /search/download (missing index -> 400)" "POST" "/search/download" "400" "'error' in data" '{"token":12345}'
 assert_http_and_json "POST /search/download (unknown token -> 400)" "POST" "/search/download" "400" "'error' in data" '{"token":999999999,"index":0}'

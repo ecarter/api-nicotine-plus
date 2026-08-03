@@ -15,6 +15,7 @@ Nicotine+ plugin that exposes a local REST API.
 - `POST /search`
 - `GET /searches`
 - `GET /search/results`
+- `POST /search/close`
 - `GET /uploads`
 - `GET /downloads`
 - `GET /uploads/users`
@@ -42,6 +43,11 @@ curl http://127.0.0.1:12339/searches
 curl 'http://127.0.0.1:12339/search/results'
 
 curl 'http://127.0.0.1:12339/search/results?token=12345&limit=100&offset=0'
+
+# Close the GUI tab a search opened. Cached results stay readable afterwards.
+curl -X POST http://127.0.0.1:12339/search/close \
+  -H 'Content-Type: application/json' \
+  -d '{"token":12345}'
 
 curl -X POST http://127.0.0.1:12339/downloads/enqueue \
   -H 'Content-Type: application/json' \

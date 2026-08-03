@@ -257,6 +257,9 @@ class Plugin(BasePlugin):
                     )
                     return result
 
+                if route == "/search/close":
+                    return plugin._call_main_thread(plugin._close_search_api, payload)
+
                 if route == "/downloads/enqueue":
                     return plugin._call_main_thread(
                         plugin._enqueue_download_api,
@@ -512,6 +515,62 @@ class Plugin(BasePlugin):
             "count": len(items),
             "last_token": self._last_api_search_token,
             "items": items,
+        }
+
+    def _close_search_api(self, payload):
+        """Close the GUI tab of an API search while keeping its cached results.
+
+        Every search opens a tab, so a client that searches on a loop buries the
+        user's own tabs within minutes. Closing is explicit rather than automatic
+        because results keep arriving for a while after a search is started:
+        core.search drops the token on removal, so anything still in flight for
+        that search is discarded.
+
+        Only tokens this plugin started can be closed. Searches the user ran by
+        hand are not the API's to interfere with.
+        """
+
+        close_all = bool(payload.get("all"))
+        token = payload.get("token")
+
+        with self._search_cache_lock:
+            known_tokens = [
+                cached for cached in self._search_cache_order
+                if cached in self._search_cache_meta
+            ]
+
+        if close_all:
+            tokens = known_tokens
+        elif token is None:
+            raise ValueError("token is required, or set all=true")
+        else:
+            try:
+                token = int(token)
+            except (TypeError, ValueError) as error:
+                raise ValueError("token must be an integer") from error
+
+            if token not in known_tokens:
+                raise ValueError(f"Unknown search token: {token}")
+
+            tokens = [token]
+
+        # A token stays in this plugin's cache after its tab is closed, so
+        # all=true would otherwise keep re-reporting searches already closed.
+        closed_tokens = [
+            candidate for candidate in tokens
+            if candidate in self.core.search.searches
+        ]
+
+        for closed_token in closed_tokens:
+            self.core.search.remove_search(closed_token)
+
+        return {
+            "ok": True,
+            "closed": len(closed_tokens),
+            "tokens": closed_tokens,
+            # The cache this plugin keeps is its own, so /search/results still
+            # answers for these tokens after the tab is gone.
+            "results_retained": True,
         }
 
     def _get_search_results(self, token=None, limit=100, offset=0):
