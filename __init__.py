@@ -14,6 +14,12 @@ from pynicotine.slskmessages import UserStatus
 from pynicotine.transfers import TransferStatus
 
 
+KNOWN_TRANSFER_STATUSES = frozenset(
+    value for name, value in vars(TransferStatus).items()
+    if not name.startswith("_") and isinstance(value, str)
+)
+
+
 class _PluginHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -269,6 +275,21 @@ class Plugin(BasePlugin):
                         payload,
                     )
 
+                if route == "/downloads/enqueue_folder":
+                    return plugin._call_main_thread(plugin._enqueue_folder_api, payload)
+
+                if route == "/downloads/retry":
+                    return plugin._call_main_thread(plugin._retry_downloads_api, payload)
+
+                if route == "/downloads/abort":
+                    return plugin._call_main_thread(plugin._abort_downloads_api, payload)
+
+                if route == "/downloads/clear":
+                    return plugin._call_main_thread(plugin._clear_downloads_api, payload)
+
+                if route == "/admin/reload":
+                    return plugin._call_main_thread(plugin._reload_plugin_api, payload)
+
                 raise ValueError(f"Unknown endpoint: {route}")
 
             def _read_json_body(self):
@@ -462,7 +483,9 @@ class Plugin(BasePlugin):
             "username": msg.username,
             "file_path": file_path,
             "size": size,
-            "extension": ext,
+            # Peers frequently leave the extension field empty, so fall back to the
+            # suffix of the virtual path (which is backslash-separated).
+            "extension": ext or self._path_extension(file_path),
             "is_private": bool(private),
             "free_upload_slots": bool(msg.freeulslots),
             "queue_position": msg.inqueue or 0,
@@ -470,6 +493,15 @@ class Plugin(BasePlugin):
             "file_attributes": file_attributes,
             "received_at": time.time(),
         }
+
+    @staticmethod
+    def _path_extension(file_path):
+        basename = str(file_path or "").replace("\\", "/").rsplit("/", 1)[-1]
+
+        if "." not in basename:
+            return ""
+
+        return basename.rsplit(".", 1)[-1].lower()
 
     def _on_file_search_response(self, msg):
         token = getattr(msg, "token", None)
@@ -677,6 +709,157 @@ class Plugin(BasePlugin):
         result["token"] = token
         result["index"] = result_index
         return result
+
+    def _select_downloads(self, payload, action):
+        """Resolve a selector payload to a list of live download Transfer objects.
+
+        Accepts exactly one of: an explicit `transfers` list of
+        {username, virtual_path}, a `statuses` list, or `all: true`. A `user`
+        key narrows any of the non-explicit forms.
+        """
+
+        manager = self.core.downloads
+        explicit = payload.get("transfers")
+        statuses = payload.get("statuses")
+        user = payload.get("user")
+        select_all = bool(payload.get("all", False))
+
+        if explicit is not None:
+            if not isinstance(explicit, list):
+                raise ValueError("transfers must be a list of {username, virtual_path} objects")
+
+            selected = []
+
+            for item in explicit:
+                if not isinstance(item, dict):
+                    raise ValueError("each entry in transfers must be an object")
+
+                username = str(item.get("username", "")).strip()
+                virtual_path = str(item.get("virtual_path", item.get("file_path", ""))).strip()
+
+                if not username or not virtual_path:
+                    raise ValueError("each entry in transfers needs username and virtual_path")
+
+                transfer = manager.transfers.get(username + virtual_path)
+
+                if transfer is not None:
+                    selected.append(transfer)
+
+            return selected
+
+        if statuses is not None:
+            if not isinstance(statuses, list) or not statuses:
+                raise ValueError("statuses must be a non-empty list")
+
+            unknown = [item for item in statuses if item not in KNOWN_TRANSFER_STATUSES]
+
+            if unknown:
+                raise ValueError(
+                    f"unknown status values: {unknown}. Valid: {sorted(KNOWN_TRANSFER_STATUSES)}")
+
+            wanted = set(statuses)
+            selected = [item for item in manager.transfers.values() if item.status in wanted]
+
+        elif select_all or user:
+            selected = list(manager.transfers.values())
+
+        else:
+            raise ValueError(f"{action} requires one of: transfers, statuses, user, or all=true")
+
+        if user:
+            selected = [item for item in selected if item.username == user]
+
+        return selected
+
+    def _retry_downloads_api(self, payload):
+        downloads = self._select_downloads(payload, "retry")
+
+        # retry_downloads() silently skips active and finished transfers, and only
+        # bypasses download filters when a single Filtered file was selected.
+        self.core.downloads.retry_downloads(downloads)
+
+        return {
+            "ok": True,
+            "selected": len(downloads),
+            "items": [self._transfer_to_dict(item) for item in downloads],
+        }
+
+    def _abort_downloads_api(self, payload):
+        downloads = self._select_downloads(payload, "abort")
+        status = str(payload.get("status", TransferStatus.PAUSED)).strip() or TransferStatus.PAUSED
+
+        if status not in {TransferStatus.PAUSED, TransferStatus.CANCELLED}:
+            raise ValueError(
+                f"status must be '{TransferStatus.PAUSED}' or '{TransferStatus.CANCELLED}'")
+
+        self.core.downloads.abort_downloads(downloads, status=status)
+
+        return {
+            "ok": True,
+            "selected": len(downloads),
+            "status": status,
+            "items": [self._transfer_to_dict(item) for item in downloads],
+        }
+
+    def _clear_downloads_api(self, payload):
+        """Remove transfers from the download list. Does not delete files on disk,
+        except that clear_deleted only clears finished entries whose file is gone.
+        """
+
+        downloads = self._select_downloads(payload, "clear")
+        clear_deleted = bool(payload.get("clear_deleted", False))
+        count_before = len(self.core.downloads.transfers)
+
+        self.core.downloads.clear_downloads(downloads=downloads, clear_deleted=clear_deleted)
+
+        return {
+            "ok": True,
+            "selected": len(downloads),
+            "removed": count_before - len(self.core.downloads.transfers),
+            "clear_deleted": clear_deleted,
+        }
+
+    def _enqueue_folder_api(self, payload):
+        username = str(payload.get("username", "")).strip()
+        folder_path = str(payload.get("folder_path", "")).strip()
+        download_folder_path = payload.get("download_folder_path")
+
+        if not username:
+            raise ValueError("username is required")
+
+        if not folder_path:
+            raise ValueError("folder_path is required")
+
+        self.core.downloads.enqueue_folder(
+            username, folder_path, download_folder_path=download_folder_path)
+
+        return {
+            "ok": True,
+            "username": username,
+            "folder_path": folder_path,
+            "download_folder_path": download_folder_path,
+            # enqueue_folder only sends a FolderContentsRequest; the files appear in
+            # the download list once the peer answers, so poll /downloads after this.
+            "pending": True,
+        }
+
+    def _reload_plugin_api(self, _payload):
+        """Reload this plugin so edited source takes effect without touching the GUI.
+
+        The reload is scheduled rather than immediate: disabling the plugin tears
+        down the HTTP server this request is being served by.
+        """
+
+        plugin_name = self.internal_name
+
+        def do_reload():
+            handler = self.core.pluginhandler
+            handler.disable_plugin(plugin_name, is_permanent=False)
+            handler.enable_plugin(plugin_name)
+
+        events.schedule(delay=1, callback=do_reload)
+
+        return {"ok": True, "reloading": plugin_name, "ready_in_seconds": 1}
 
     def _get_status(self):
         login_status = self.core.users.login_status

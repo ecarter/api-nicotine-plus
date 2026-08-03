@@ -218,6 +218,23 @@ assert_http_and_json "POST /search (empty query -> 400)" "POST" "/search" "400" 
 assert_http_and_json "POST /search (bad mode -> 400)" "POST" "/search" "400" "'error' in data" '{"query":"abc","mode":"invalid"}'
 assert_http_and_json "GET /unknown (-> 400)" "GET" "/unknown" "400" "'error' in data"
 
+# Queue management. The selector cases are safe to run against a live client:
+# with no matching transfers they select nothing and change nothing.
+assert_http_and_json "POST /downloads/retry (no selector -> 400)" "POST" "/downloads/retry" "400" "'error' in data" '{}'
+assert_http_and_json "POST /downloads/abort (no selector -> 400)" "POST" "/downloads/abort" "400" "'error' in data" '{}'
+assert_http_and_json "POST /downloads/clear (no selector -> 400)" "POST" "/downloads/clear" "400" "'error' in data" '{}'
+assert_http_and_json "POST /downloads/retry (bad status -> 400)" "POST" "/downloads/retry" "400" "'error' in data" '{"statuses":["Not A Status"]}'
+assert_http_and_json "POST /downloads/retry (empty statuses -> 400)" "POST" "/downloads/retry" "400" "'error' in data" '{"statuses":[]}'
+assert_http_and_json "POST /downloads/abort (bad status value -> 400)" "POST" "/downloads/abort" "400" "'error' in data" '{"all":true,"status":"Finished"}'
+assert_http_and_json "POST /downloads/retry (unknown user selects none)" "POST" "/downloads/retry" "200" "data.get('ok') is True and data.get('selected') == 0" '{"user":"__no_such_user__"}'
+assert_http_and_json "POST /downloads/abort (unknown user selects none)" "POST" "/downloads/abort" "200" "data.get('ok') is True and data.get('selected') == 0" '{"user":"__no_such_user__"}'
+assert_http_and_json "POST /downloads/clear (unknown user removes none)" "POST" "/downloads/clear" "200" "data.get('ok') is True and data.get('removed') == 0" '{"user":"__no_such_user__"}'
+assert_http_and_json "POST /downloads/retry (missing transfer skipped)" "POST" "/downloads/retry" "200" "data.get('selected') == 0" '{"transfers":[{"username":"__nobody__","virtual_path":"nope.mp3"}]}'
+assert_http_and_json "POST /downloads/retry (malformed transfers -> 400)" "POST" "/downloads/retry" "400" "'error' in data" '{"transfers":[{"username":"only_user"}]}'
+
+assert_http_and_json "POST /downloads/enqueue_folder (missing username -> 400)" "POST" "/downloads/enqueue_folder" "400" "'error' in data" '{"folder_path":"Music"}'
+assert_http_and_json "POST /downloads/enqueue_folder (missing folder -> 400)" "POST" "/downloads/enqueue_folder" "400" "'error' in data" '{"username":"pepe"}'
+
 if [[ "$RUN_AUTH_REQUIRED_TESTS" -eq 1 ]]; then
   if [[ -z "$TOKEN" ]]; then
     fail "Auth required tests requested but no token provided (--token or API_TOKEN)"

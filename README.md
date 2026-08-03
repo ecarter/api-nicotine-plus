@@ -21,6 +21,11 @@ Nicotine+ plugin that exposes a local REST API.
 - `GET /downloads/users`
 - `POST /downloads/enqueue`
 - `POST /search/download`
+- `POST /downloads/enqueue_folder`
+- `POST /downloads/retry`
+- `POST /downloads/abort`
+- `POST /downloads/clear`
+- `POST /admin/reload`
 
 ## Complete API Documentation
 
@@ -54,7 +59,34 @@ curl -X POST http://127.0.0.1:12339/search/download \
 curl 'http://127.0.0.1:12339/uploads/users?active_only=true'
 
 curl 'http://127.0.0.1:12339/uploads?user=pepe&active_only=true'
+
+curl -X POST http://127.0.0.1:12339/downloads/enqueue_folder \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"pepe","folder_path":"Music\\\\Artist\\\\Album"}'
+
+# Retry everything that failed
+curl -X POST http://127.0.0.1:12339/downloads/retry \
+  -H 'Content-Type: application/json' \
+  -d '{"statuses":["Connection timeout","Connection closed","User logged off"]}'
+
+# Pause one peer's downloads
+curl -X POST http://127.0.0.1:12339/downloads/abort \
+  -H 'Content-Type: application/json' \
+  -d '{"user":"pepe","status":"Paused"}'
+
+# Clear finished entries from the list (does not delete files)
+curl -X POST http://127.0.0.1:12339/downloads/clear \
+  -H 'Content-Type: application/json' \
+  -d '{"statuses":["Finished"]}'
+
+# Load edited plugin code without touching the GUI
+curl -X POST http://127.0.0.1:12339/admin/reload \
+  -H 'Content-Type: application/json' -d '{}'
 ```
+
+`retry`, `abort` and `clear` share one selector: pass `transfers` (an explicit
+list of `{username, virtual_path}`), `statuses`, `user`, or `all: true`. See
+[POSTMAN_API.md](POSTMAN_API.md) section 8.12.
 
 ## Testing
 

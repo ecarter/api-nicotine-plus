@@ -173,6 +173,16 @@ Returned by `/search/results`:
 }
 ```
 
+Notes:
+
+- `extension` is taken from the peer's search response when present. Peers
+  frequently send it empty, in which case it falls back to the suffix of
+  `file_path`.
+- `file_attributes` keys are stringified integers from Nicotine+'s
+  `FileAttribute`: `"0"` bitrate, `"1"` duration in seconds, `"2"` VBR flag,
+  `"3"` encoder, `"4"` sample rate, `"5"` bit depth. Lossless results usually
+  omit bitrate and carry sample rate and bit depth instead.
+
 ## 8. Endpoints
 
 ---
@@ -608,7 +618,193 @@ Queues one cached search result item by `token + index`.
 
 ---
 
-## 8.12 Unknown Route Behavior
+## 8.12 Download Selectors
+
+`POST /downloads/retry`, `POST /downloads/abort` and `POST /downloads/clear`
+all take the same selector body. Provide exactly one of:
+
+- `transfers` (array of objects): explicit list, each `{"username": "...",
+  "virtual_path": "..."}`. Entries that are not in the download list are
+  silently skipped, so the response `selected` count may be lower than the
+  number of entries sent.
+- `statuses` (array of strings): every download in any of these states. Values
+  must be known status strings (see 7.1), otherwise HTTP `400`.
+- `all` (boolean): every download.
+
+`user` (string) may be combined with `statuses` or `all` to narrow the
+selection to one peer, or used on its own to select all of that peer's
+downloads.
+
+Common 400 errors:
+
+- `<action> requires one of: transfers, statuses, user, or all=true`
+- `statuses must be a non-empty list`
+- `unknown status values: [...]. Valid: [...]`
+- `each entry in transfers needs username and virtual_path`
+
+---
+
+## 8.13 POST /downloads/retry
+
+Re-queues downloads. Active and finished transfers are skipped by Nicotine+
+itself. Download filters are bypassed only when a single `Filtered` transfer
+is selected, matching the GUI's behaviour.
+
+### Postman Request
+
+- Method: `POST`
+- URL: `{{baseUrl}}/downloads/retry`
+- Body (raw JSON):
+
+```json
+{"statuses": ["Connection timeout", "Connection closed"]}
+```
+
+### 200 Response
+
+```json
+{
+  "ok": true,
+  "selected": 2,
+  "items": [{"username": "peer_user", "status": "Queued", "...": "..."}]
+}
+```
+
+`items` are Transfer objects (7.1) captured after the retry, so `status`
+reflects the new state.
+
+---
+
+## 8.14 POST /downloads/abort
+
+Pauses or cancels downloads.
+
+### Postman Request
+
+- Method: `POST`
+- URL: `{{baseUrl}}/downloads/abort`
+- Body (raw JSON):
+
+```json
+{"all": true, "status": "Paused"}
+```
+
+### Body Fields
+
+- Selector fields (8.12)
+- `status` (string, optional, default `Paused`)
+  - Allowed: `Paused`, `Cancelled`
+  - Paused transfers keep their partial file and can be resumed with
+    `/downloads/retry`
+
+### 200 Response
+
+```json
+{"ok": true, "selected": 1, "status": "Paused", "items": []}
+```
+
+### Common 400 Errors
+
+- `status must be 'Paused' or 'Cancelled'`
+
+---
+
+## 8.15 POST /downloads/clear
+
+Removes transfers from the download list. **Does not delete downloaded files.**
+
+### Postman Request
+
+- Method: `POST`
+- URL: `{{baseUrl}}/downloads/clear`
+- Body (raw JSON):
+
+```json
+{"statuses": ["Finished"]}
+```
+
+### Body Fields
+
+- Selector fields (8.12)
+- `clear_deleted` (boolean, optional, default `false`)
+  - When true, only clears `Finished` entries whose file is no longer on disk
+
+### 200 Response
+
+```json
+{"ok": true, "selected": 3, "removed": 3, "clear_deleted": false}
+```
+
+`selected` is how many the selector matched; `removed` is how many actually
+left the download list.
+
+---
+
+## 8.16 POST /downloads/enqueue_folder
+
+Requests the contents of a peer's folder. This is asynchronous: it sends a
+folder contents request, and the files enter the download list only when the
+peer replies. Poll `/downloads` afterwards.
+
+### Postman Request
+
+- Method: `POST`
+- URL: `{{baseUrl}}/downloads/enqueue_folder`
+- Body (raw JSON):
+
+```json
+{
+  "username": "peer_user",
+  "folder_path": "Music\\Artist\\Album",
+  "download_folder_path": null
+}
+```
+
+### Body Fields
+
+- `username` (string, required)
+- `folder_path` (string, required)
+- `download_folder_path` (string, optional)
+  - Local destination; defaults to the configured download folder
+
+### 200 Response
+
+```json
+{
+  "ok": true,
+  "username": "peer_user",
+  "folder_path": "Music\\Artist\\Album",
+  "download_folder_path": null,
+  "pending": true
+}
+```
+
+---
+
+## 8.17 POST /admin/reload
+
+Reloads this plugin, picking up edited source without using the GUI.
+
+The reload is scheduled one second after the response is sent, because
+disabling the plugin tears down the HTTP server handling the request. Expect
+the API to be briefly unavailable, then answer normally. Plugin settings and
+the enabled state are preserved; cached searches are not.
+
+### Postman Request
+
+- Method: `POST`
+- URL: `{{baseUrl}}/admin/reload`
+- Body: `{}`
+
+### 200 Response
+
+```json
+{"ok": true, "reloading": "api-nicotine-plus", "ready_in_seconds": 1}
+```
+
+---
+
+## 8.18 Unknown Route Behavior
 
 Any unknown `GET` or `POST` path returns:
 
@@ -626,15 +822,16 @@ Supported:
 - Start searches
 - Retrieve cached results for API-triggered searches
 - List uploads/downloads and user aggregates
-- Queue downloads directly or from search results
+- Queue downloads directly, from search results, or a whole remote folder
+- Retry, pause/cancel and clear downloads
+- Reload the plugin
 
 Not supported (no endpoint currently):
 
-- Pause/resume/cancel specific transfers
-- Delete/clear transfer history
 - Browse shares via API
 - Chat/private messages via API
 - Upload queue manipulation via API
+- Deleting downloaded files from disk (`/downloads/clear` only clears the list)
 
 ## 10. Quick Postman Workflow
 
