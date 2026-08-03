@@ -218,6 +218,52 @@ assert_http_and_json "POST /search (empty query -> 400)" "POST" "/search" "400" 
 assert_http_and_json "POST /search (bad mode -> 400)" "POST" "/search" "400" "'error' in data" '{"query":"abc","mode":"invalid"}'
 assert_http_and_json "GET /unknown (-> 400)" "GET" "/unknown" "400" "'error' in data"
 
+# Browser-originated requests must be refused even when auth is disabled.
+assert_origin_rejected() {
+  local name="$1"
+  local method="$2"
+  local path="$3"
+  local body="${4:-}"
+
+  local -a args
+  args=(-sS -o /dev/null -w "%{http_code}" -H "Origin: https://example.invalid")
+  args+=(-H "Content-Type: application/json")
+
+  if [[ -n "$TOKEN" ]]; then
+    args+=(-H "Authorization: Bearer ${TOKEN}")
+  fi
+
+  if [[ "$method" != "GET" ]]; then
+    args+=(-X "$method" -d "$body")
+  fi
+
+  local status
+  status="$(curl "${args[@]}" "${BASE_URL}${path}" 2>/dev/null)"
+
+  if [[ "$status" == "401" ]]; then
+    pass "$name"
+  else
+    fail "$name (expected HTTP 401, got ${status})"
+  fi
+}
+
+assert_no_cors_headers() {
+  local name="$1"
+  local headers
+
+  headers="$(curl -sS -D - -o /dev/null -X OPTIONS "${BASE_URL}/health" 2>/dev/null)"
+
+  if grep -qi "access-control-" <<< "$headers"; then
+    fail "$name (found CORS headers in OPTIONS response)"
+  else
+    pass "$name"
+  fi
+}
+
+assert_origin_rejected "GET /status with Origin (-> 401)" "GET" "/status"
+assert_origin_rejected "POST /search with Origin (-> 401)" "POST" "/search" '{"query":"abc","mode":"global"}'
+assert_no_cors_headers "OPTIONS /health advertises no CORS"
+
 if [[ "$RUN_AUTH_REQUIRED_TESTS" -eq 1 ]]; then
   if [[ -z "$TOKEN" ]]; then
     fail "Auth required tests requested but no token provided (--token or API_TOKEN)"

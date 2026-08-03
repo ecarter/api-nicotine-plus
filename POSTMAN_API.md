@@ -27,6 +27,10 @@ Authentication is controlled by plugin setting `api_token`.
   - `Authorization: Bearer <token>`
   - `X-API-Token: <token>`
 
+Regardless of `api_token`, any request carrying an `Origin` header is rejected
+with `401`. The API listens on loopback, which every page in the user's browser
+can also reach, so browser-originated requests are never treated as trusted.
+
 Unauthorized response:
 
 - HTTP `401`
@@ -38,13 +42,13 @@ Unauthorized response:
 
 ## 3. CORS / OPTIONS
 
-All endpoints support `OPTIONS`:
+All endpoints support `OPTIONS`, which returns HTTP `204`.
 
-- HTTP `204`
-- Headers:
-  - `Access-Control-Allow-Origin: *`
-  - `Access-Control-Allow-Methods: GET, POST, OPTIONS`
-  - `Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Token`
+No CORS headers are sent, and none of the endpoints are usable from a web page:
+cross-origin requests are refused at the `Origin` check (see Authentication), and
+without `Access-Control-Allow-Origin` a browser cannot read any response. This is
+deliberate. The intended clients are local scripts and tools (`curl`, Python,
+shell), not browsers.
 
 ## 4. Common Request/Response Rules
 

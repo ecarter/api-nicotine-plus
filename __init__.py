@@ -288,10 +288,6 @@ class Plugin(BasePlugin):
                 if content_type:
                     self.send_header("Content-Type", content_type)
 
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-                self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Token")
-
             def _send_json(self, status_code, payload):
                 encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
@@ -302,6 +298,12 @@ class Plugin(BasePlugin):
                 self.wfile.write(encoded)
 
             def _require_auth(self):
+                # Refuse browser-originated requests. This port is reachable from any
+                # page the user visits, so without this a website could drive Nicotine+
+                # (queue downloads, read transfer lists) purely by fetching localhost.
+                if self.headers.get("Origin"):
+                    raise PermissionError("Unauthorized")
+
                 token = str(plugin.settings.get("api_token", "")).strip()
 
                 if not token:
